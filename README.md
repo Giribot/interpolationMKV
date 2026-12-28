@@ -112,3 +112,7 @@ Téléchargés à l'installation, non inclus dans ce dépôt, chacun sous sa pro
 ## Auteur
 
 Gildas Ribot. Code écrit avec l'aide de Claude.
+
+## Licence
+
+Code de ce dépôt sous licence [MIT](LICENSE). Les composants téléchargés à l'installation gardent leur propre licence.
