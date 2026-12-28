@@ -1,0 +1,23 @@
+# Environnements, outils et modèles téléchargés par les installateurs
+venv/
+venv_trt/
+bin/
+rife/
+trt_moteurs/
+telechargements/
+__pycache__/
+
+# Fichiers créés à l'usage (le journal contient les chemins de vos vidéos)
+*.log
+log*.txt
+bench*.txt
+trt_ok.txt
+job.json
+horodatages.txt
+apercu.jpg
+prelevement.mkv
+extrait.mk*
+
+# Vidéos
+*.mp4
+*.mkv
