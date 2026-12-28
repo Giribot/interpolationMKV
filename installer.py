@@ -1,0 +1,122 @@
+"""Crée le venv dans ce dossier et télécharge ffmpeg, le filtre RIFE et ses modèles."""
+import hashlib, json, re, shutil, subprocess, sys, traceback, urllib.request, venv, zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VENV = ROOT / "venv"
+PY = VENV / "Scripts" / "python.exe"
+DL = ROOT / "telechargements"
+API = "https://api.github.com/repos/"
+RIFE_DEPOT = "styler00dollar/VapourSynth-RIFE-ncnn-Vulkan"
+
+
+def ouvrir(url):
+    return urllib.request.urlopen(
+        urllib.request.Request(url, headers={"User-Agent": "installateur-interpolation"}), timeout=120)
+
+
+def lire_json(url):
+    with ouvrir(url) as r:
+        return json.load(r)
+
+
+def telecharger(url, dest, digest=None):
+    if dest.exists():
+        return dest
+    print("  ", url, flush=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    with ouvrir(url) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if digest and digest.startswith("sha256:"):
+        h = hashlib.sha256()
+        with open(tmp, "rb") as f:
+            for bloc in iter(lambda: f.read(1 << 20), b""):
+                h.update(bloc)
+        if h.hexdigest() != digest[7:]:
+            sys.exit(f"Fichier corrompu : {dest.name}")
+    tmp.replace(dest)
+    return dest
+
+
+def noter(texte):
+    print(texte, flush=True)
+    with open(ROOT / "installation.log", "a", encoding="utf-8") as f:
+        f.write(texte + "\n")
+
+
+def main():
+    if sys.version_info < (3, 12):
+        sys.exit("Python 3.12 ou plus récent est nécessaire.")
+    print("=== 1/4 venv et bibliothèques", flush=True)
+    if not PY.exists():
+        venv.create(VENV, with_pip=True)
+    if subprocess.run([str(PY), "-m", "pip", "--version"], capture_output=True).returncode:
+        print("pip absent du venv : reparation", flush=True)
+        subprocess.run([str(PY), "-m", "ensurepip", "--upgrade", "--default-pip"], check=True)
+    subprocess.run([str(PY), "-m", "pip", "install", "--upgrade", "pip", "PySide6",
+                    "vapoursynth", "vapoursynth-bestsource"], check=True)
+
+    print("=== 2/4 ffmpeg", flush=True)
+    bin_ = ROOT / "bin"
+    if not (bin_ / "ffmpeg.exe").exists() or not (bin_ / "ffprobe.exe").exists():
+        fichiers = lire_json(API + "BtbN/FFmpeg-Builds/releases/tags/latest")["assets"]
+        # Version stable la plus ancienne proposée : moins exigeante pour le pilote NVIDIA
+        choix = sorted((a for a in fichiers if re.match(r"ffmpeg-n[\d.]+-latest-win64-gpl-[\d.]+\.zip$", a["name"])),
+                       key=lambda a: [int(x) for x in re.findall(r"\d+", a["name"].split("-")[1])])
+        if not choix:
+            sys.exit("Aucune version de ffmpeg trouvée.")
+        a = choix[0]
+        archive = telecharger(a["browser_download_url"], DL / a["name"], a.get("digest"))
+        bin_.mkdir(exist_ok=True)
+        with zipfile.ZipFile(archive) as z:
+            for n in z.namelist():
+                if n.endswith(("/ffmpeg.exe", "/ffprobe.exe")):
+                    (bin_ / Path(n).name).write_bytes(z.read(n))
+
+    print("=== 3/4 filtre RIFE et modèles", flush=True)
+    for a in lire_json(API + RIFE_DEPOT + "/releases/tags/r9_mod_v33")["assets"]:
+        if re.fullmatch(r"librife_windows_x86-64\.dll", a["name"]):
+            telecharger(a["browser_download_url"], ROOT / "rife" / a["name"], a.get("digest"))
+    for modele in ("rife-v4.6", "rife-v4.26"):
+        for f in lire_json(f"{API}{RIFE_DEPOT}/contents/models/{modele}_ensembleFalse"):
+            telecharger(f["download_url"], ROOT / "rife" / "models" / modele / f["name"])
+
+    print("=== 4/4 vérifications", flush=True)
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import moteur, vapoursynth as vs
+core = vs.core
+gpu = moteur.carte_nvidia()
+assert gpu is not None, "carte NVIDIA introuvable"
+print("Carte NVIDIA n.", gpu)
+core.bs  # lecteur video
+noir = core.std.BlankClip(format=vs.RGBS, width=640, height=360, length=4)
+for modele in moteur.MODELES.values():
+    moteur.appliquer_rife(core, noir, model_path=str(moteur.ROOT / "rife" / "models" / modele),
+                          gpu_id=gpu).get_frame(1)
+    print("OK", modele)
+"""
+    r = subprocess.run([str(PY), "-X", "faulthandler", "-c", code, str(ROOT)], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    noter(r.stdout + r.stderr + f"code de sortie verification : {r.returncode}")
+    if r.returncode:
+        sys.exit("La verification a echoue : voir installation.log")
+    r = subprocess.run([str(bin_ / "ffmpeg.exe"), "-v", "error", "-f", "lavfi", "-i",
+                        "color=s=640x360:d=0.2", "-c:v", "hevc_nvenc", "-pix_fmt", "p010le", "-f", "null", "-"])
+    print("Encodage NVIDIA OK" if r.returncode == 0 else
+          "Encodage NVIDIA indisponible (pilote a mettre a jour ?) : choisissez x265.")
+    print("\nTermine. Lancez lancer.bat")
+
+
+if __name__ == "__main__":
+    (ROOT / "installation.log").unlink(missing_ok=True)
+    try:
+        main()
+    except SystemExit as e:
+        noter(str(e))
+        raise
+    except BaseException:
+        noter(traceback.format_exc())
+        raise
