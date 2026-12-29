@@ -22,7 +22,8 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 - Fichier `.partiel` lisible dans VLC pendant la conversion
 - **Annuler** garde la partie calculée dans un fichier `_incomplet` indexé
 - Vignette d'une image créée, progression, vitesse et temps restant
-- Journal détaillé à l'écran et dans `log.txt` ; infobulles et conseils dans l'interface
+- Réglage automatique de la carte : essai de 1, 2 puis 3 calculs en parallèle à la taille de votre film
+- Journal détaillé dans une fenêtre à part (bouton « Journal ») et dans `log.txt` ; infobulles et conseils
 
 ## Configuration
 
@@ -165,8 +166,10 @@ RTX 3050 Ti 4 Go, source 3840×1740 HDR.
 | 2 | 1,36 | 4,02 |
 | 3 | 1,62 | 1,59 |
 
-Le programme utilise donc 1 calcul avec le 4.26 et 2 avec le 4.6. Sur une autre carte, lancez `bench.bat`
-et ajustez `FILS_GPU` dans `moteur.py`. Comptez plusieurs heures pour un film entier en 4K sur ce type de carte.
+Le meilleur nombre dépend de la carte, du modèle et de la taille de l'image. Le programme le mesure donc au début
+de la première conversion (quelques dizaines de secondes à quelques minutes), puis le garde dans `reglage_gpu.json` ;
+supprimez ce fichier pour refaire la mesure. Si les essais échouent, il prend 1 calcul avec le 4.26 et 2 avec le 4.6.
+Le moteur TensorRT n'est pas concerné. Comptez plusieurs heures pour un film entier en 4K sur ce type de carte.
 
 ## Moteur TensorRT (facultatif, déconseillé avec 4 Go)
 

@@ -288,6 +288,79 @@ def detecter_bords(info, noter, processus, annule):
     return rognage
 
 
+# ---------- réglage automatique de la carte ----------
+
+REGLAGES_GPU = ROOT / "reglage_gpu.json"  # résultat des essais, gardé pour les fois suivantes
+
+# Essai dans un processus à part : un manque de mémoire vidéo peut le faire planter sans danger.
+_ESSAI = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import moteur, vapoursynth as vs
+modele, gpu, largeur, hauteur, fils = sys.argv[2], *map(int, sys.argv[3:7])
+core = vs.core
+clip = core.std.BlankClip(format=vs.RGBS, width=largeur, height=hauteur, length=400, color=[0.4, 0.5, 0.6])
+sortie = moteur.appliquer_rife(core, clip, model_path=str(moteur.ROOT / "rife" / "models" / modele),
+                               gpu_id=gpu, gpu_thread=fils, uhd=largeur > 2560)
+images = sortie.frames(prefetch=8)
+for _ in range(9):  # mise en route, non comptée
+    next(images)
+debut, n = time.perf_counter(), 0
+for _ in images:
+    n += 1
+    if n >= 16 and time.perf_counter() - debut > 6:
+        break
+print("VITESSE", n / (time.perf_counter() - debut), flush=True)
+"""
+
+
+def choisir_fils(job, noter, processus, annule):
+    """Nombre de calculs RIFE en parallèle le plus rapide pour ce modèle et cette taille d'image."""
+    info, modele = job["info"], job["modele"]
+    g, d, haut, bas = job.get("rognage") or (0, 0, 0, 0)
+    largeur, hauteur = info["largeur"] - g - d, info["hauteur"] - haut - bas
+    cle = f"{modele}|{job['gpu']}|{largeur}x{hauteur}"
+    try:
+        connus = json.loads(REGLAGES_GPU.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        connus = {}
+    if cle in connus:
+        noter(f"Réglage de la carte : {connus[cle]} calcul(s) en parallèle (mesuré précédemment).")
+        return connus[cle]
+    noter(f"Réglage de la carte : essais en {largeur}×{hauteur}, une seule fois pour cette taille…")
+    mesures = {}
+    for fils in (1, 2, 3):
+        if annule():
+            return None
+        p = subprocess.Popen([CMD_TRAVAIL[0], "-c", _ESSAI, str(ROOT), modele, str(job["gpu"]), str(largeur),
+                              str(hauteur), str(fils)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, env=dict(os.environ, PYTHONUTF8="1"), creationflags=SANS_FENETRE)
+        processus[:] = [p]
+        try:
+            sortie = p.communicate(timeout=150)[0]
+        except subprocess.TimeoutExpired:
+            p.kill()
+            sortie = p.communicate()[0]
+        m = re.search(r"VITESSE ([\d.]+)", sortie)
+        if m and not p.returncode:
+            mesures[fils] = float(m.group(1))
+            # la sortie d'essai a deux fois plus d'images que la source : une sur deux est calculée
+            noter(f"Réglage de la carte : {fils} calcul(s) → {mesures[fils] / 2:.2f} image(s) calculée(s)/s")
+        elif not annule():
+            noter(f"Réglage de la carte : {fils} calcul(s) → échec (mémoire vidéo insuffisante ?)")
+            break
+    if annule() or not mesures:
+        return None
+    meilleur = min(mesures)
+    for fils in sorted(mesures):  # un calcul de plus seulement s'il apporte au moins 5 %
+        if mesures[fils] > mesures[meilleur] * 1.05:
+            meilleur = fils
+    noter(f"Réglage de la carte : {meilleur} calcul(s) en parallèle retenu(s).")
+    connus[cle] = meilleur
+    REGLAGES_GPU.write_text(json.dumps(connus, indent=1), encoding="utf-8")
+    return meilleur
+
+
 def _x265_hdr(info):
     p = []
     if info["transfert"] == "smpte2084":
@@ -527,10 +600,11 @@ def travail(job):
              "La première préparation d'une résolution est longue.")
         sortie = appliquer_trt(rgb, job["modele"], facteur, info["largeur"], True)
     else:
+        fils = job.get("fils") or FILS_GPU.get(job["modele"], 1)
         dire(f"Chargement de RIFE ({job['modele']}), carte n° {job['gpu']}, facteur ×{float(facteur):.4g}, "
-             f"{FILS_GPU.get(job['modele'], 1)} calcul(s) en parallèle")
+             f"{fils} calcul(s) en parallèle")
         sortie = appliquer_rife(core, rgb, model_path=str(ROOT / "rife" / "models" / job["modele"]),
-                                gpu_id=job["gpu"], gpu_thread=FILS_GPU.get(job["modele"], 1), sc=True,
+                                gpu_id=job["gpu"], gpu_thread=fils, sc=True,
                                 uhd=info["largeur"] > 2560,
                                 factor_num=facteur.numerator, factor_den=facteur.denominator)
     # Les images d'origine sont reprises telles quelles (sans aller-retour en RVB) ; les images
@@ -689,6 +763,11 @@ class Conversion:
             if self.job.get("rogner"):
                 self.job["rognage"] = detecter_bords(self.job["info"], noter, self.processus,
                                                      lambda: self.annule)
+                if self.annule:
+                    return False
+                fichier_job.write_text(json.dumps(self.job), encoding="utf-8")
+            if self.job.get("moteur") != "tensorrt":
+                self.job["fils"] = choisir_fils(self.job, noter, self.processus, lambda: self.annule)
                 if self.annule:
                     return False
                 fichier_job.write_text(json.dumps(self.job), encoding="utf-8")

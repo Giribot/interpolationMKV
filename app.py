@@ -264,16 +264,26 @@ class Fenetre(QWidget):
         gauche.addStretch()
         droite.addStretch()
         ligne = QHBoxLayout()
-        self.b_journal = self.bouton("Afficher le journal ▾", self.basculer_journal)
+        self.b_journal = self.bouton("Journal", self.ouvrir_journal)
         ligne.addWidget(self.b_journal)
         ligne.addWidget(self.bouton("Ouvrir log.txt", self.ouvrir_log))
         ligne.addStretch()
         page.addLayout(ligne)
+        # le journal a sa propre fenêtre, fermable, qu'on peut agrandir et placer à côté
+        self.fenetre_journal = QWidget(self, Qt.Window, objectName="fond")
+        self.fenetre_journal.setAttribute(Qt.WA_StyledBackground, True)
+        self.fenetre_journal.setWindowTitle("Journal")
+        self.fenetre_journal.resize(min(900, ecran.width() - 40), min(520, ecran.height() - 80))
+        boite = QVBoxLayout(self.fenetre_journal)
         self.journal = QPlainTextEdit(readOnly=True)
         self.journal.setMaximumBlockCount(3000)
-        self.journal.setMinimumHeight(190)
-        self.journal.hide()
-        page.addWidget(self.journal, 1)
+        boite.addWidget(self.journal, 1)
+        bas = QHBoxLayout()
+        bas.addWidget(self.bouton("Copier tout", lambda: QApplication.clipboard().setText(
+            self.journal.toPlainText())))
+        bas.addStretch()
+        bas.addWidget(self.bouton("Fermer", self.fenetre_journal.close))
+        boite.addLayout(bas)
         page.addStretch()
         self.dernier_point = 0
         self.cible.valueChanged.connect(self.actualiser_note)
@@ -299,7 +309,7 @@ class Fenetre(QWidget):
             ("Annuler", "Arrête la conversion. La partie déjà calculée est indexée et gardée "
                         "dans un fichier « _incomplet »."),
             ("Conseils d'utilisation", "Les recommandations pour bien régler le programme."),
-            ("Afficher le journal ▾", "Montre ou cache le détail de ce que fait le programme."),
+            ("Journal", "Ouvre, dans une fenêtre à part, le détail de ce que fait le programme."),
             ("Ouvrir log.txt", "Ouvre le journal enregistré, utile en cas de problème."),
         ):
             bulle(boutons[texte], aide)
@@ -375,19 +385,10 @@ et lecteurs vidéo.</li>
     def noter(self, texte):
         self.journal.appendPlainText(moteur.consigner(texte))
 
-    def basculer_journal(self):
-        ouvrir = self.journal.isHidden()
-        self.journal.setVisible(ouvrir)
-        self.b_journal.setText("Masquer le journal ▴" if ouvrir else "Afficher le journal ▾")
-        if not self.isMaximized():
-            ecran = self.screen().availableGeometry()
-            if ouvrir:
-                self.hauteur_fermee = self.height()
-                h = min(self.height() + 230, ecran.height() - 40)
-                self.resize(self.width(), h)
-                self.move(self.x(), max(ecran.top(), min(self.y(), ecran.bottom() - h - 30)))
-            else:
-                self.resize(self.width(), self.hauteur_fermee)
+    def ouvrir_journal(self):
+        self.fenetre_journal.showNormal()
+        self.fenetre_journal.raise_()
+        self.fenetre_journal.activateWindow()
 
     def ouvrir_log(self):
         moteur.consigner("Ouverture de log.txt")
@@ -582,7 +583,7 @@ et lecteurs vidéo.</li>
         self.b_annuler.setEnabled(oui)
 
     def suivre_etape(self, texte):
-        if "bandes noires :" in texte.lower():  # avancement de la recherche, avant le calcul
+        if "bandes noires :" in texte.lower() or "Réglage de la carte :" in texte:  # avancement de la recherche, avant le calcul
             self.etat.setText(texte.split("  ", 1)[-1])
 
     def avancer(self, fait, total):
