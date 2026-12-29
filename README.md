@@ -61,9 +61,13 @@ sinon par le processeur (plus lent). Pour aller plus vite, choisissez le HEVC de
 
 ## Installation pas à pas sur Windows
 
-### 1. Mettre à jour le pilote graphique
-NVIDIA : ouvrez l'application **NVIDIA App** (ou <https://www.nvidia.com/fr-fr/drivers/>). AMD ou Intel : installez
-le dernier pilote depuis le site du fabricant.
+### 1. Mettre à jour le pilote de la carte graphique
+**Vous avez une carte NVIDIA : mettez son pilote à jour avant d'installer.** Ouvrez l'application **NVIDIA App**
+(ou allez sur <https://www.nvidia.com/fr-fr/drivers/>) et installez le dernier pilote.
+
+**Vous n'avez pas de carte NVIDIA ? Ce n'est pas grave** : le programme peut fonctionner sans, avec une carte ou une
+puce graphique AMD ou Intel, mais ce sera en général **plus lent** (très lent sur une puce intégrée). Mettez aussi son
+pilote à jour depuis le site du fabricant. Ce cas n'a pas encore été testé sur un vrai PC.
 
 ### 2. Installer Python
 1. Téléchargez l'installateur **Python 3.13 (64 bits)** :
