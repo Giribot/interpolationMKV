@@ -102,8 +102,8 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import moteur, vapoursynth as vs
 core = vs.core
-gpu = moteur.carte_nvidia()
-assert gpu is not None, "carte NVIDIA introuvable"
+gpu = moteur.carte_graphique()
+assert gpu is not None, "aucune carte graphique NVIDIA, AMD ou Intel compatible Vulkan"
 print("Carte graphique n.", gpu)
 core.bs  # lecteur video
 noir = core.std.BlankClip(format=vs.RGBS, width=640, height=360, length=4)
@@ -117,11 +117,16 @@ for modele in moteur.MODELES.values():
     noter(r.stdout + r.stderr + f"code de sortie verification : {r.returncode}")
     if r.returncode:
         sys.exit("La verification a echoue : voir installation.log")
-    ext, encodeur = ("", "hevc_videotoolbox") if MAC else (".exe", "hevc_nvenc")
-    r = subprocess.run([str(bin_ / ("ffmpeg" + ext)), "-v", "error", "-f", "lavfi", "-i",
-                        "color=s=640x360:d=0.2", "-c:v", encodeur, "-pix_fmt", "p010le", "-f", "null", "-"])
-    print("Encodage materiel OK" if r.returncode == 0 else
-          "Encodage materiel indisponible (pilote a mettre a jour ?) : choisissez x265.")
+    ext = "" if MAC else ".exe"
+    for encodeur in ["hevc_videotoolbox"] if MAC else ["hevc_nvenc", "hevc_amf", "hevc_qsv"]:
+        r = subprocess.run([str(bin_ / ("ffmpeg" + ext)), "-v", "error", "-f", "lavfi", "-i",
+                            "color=s=640x360:d=0.2", "-c:v", encodeur, "-pix_fmt", "p010le", "-f", "null", "-"],
+                           capture_output=True)
+        if r.returncode == 0:
+            noter(f"Encodage materiel OK ({encodeur})")
+            break
+    else:
+        noter("Encodage materiel indisponible (pilote a mettre a jour ?) : le programme utilisera x265.")
     print("\nTermine. " + ("Lancez : sh lancer_mac.command" if MAC else "Lancez lancer.bat"))
 
 

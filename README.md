@@ -7,6 +7,23 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 
 ![Interface](docs/interface.png)
 
+## Pourquoi les vidéos sont bien plus agréables à regarder
+
+Un film est tourné à **24 images par seconde**. Dès que la caméra se déplace ou qu'un sujet traverse l'écran, le
+mouvement avance par petits sauts : image saccadée, travellings qui « tremblent », détails difficiles à suivre.
+
+- **Des images en plus.** RIFE analyse le mouvement entre deux images et fabrique celles qui manquent : 48, 60 ou
+  96 images par seconde au lieu de 24. Les mouvements deviennent nettement plus **fluides** et plus lisibles.
+- **Pas un simple fondu.** Les objets sont déplacés à leur position intermédiaire, au lieu de superposer deux images.
+- **Mieux adapté aux écrans.** Sur un écran 60 Hz, 24 images/s ne tombent pas juste (une image dure plus longtemps que
+  la suivante). Une cadence ×2,5 (60 images/s) supprime cette irrégularité ; ×4 convient bien aux écrans 100 Hz.
+- **Calculé à l'avance.** Comme rien n'est fait en direct, le meilleur modèle peut être utilisé à pleine résolution,
+  même sur une petite carte, et la lecture ne demande ensuite aucun calcul supplémentaire.
+
+Ce que cela **ne fait pas** : l'interpolation n'ajoute ni détail ni résolution, et la vidéo est réencodée. Des défauts
+peuvent apparaître sur les mouvements très rapides. Certaines personnes préfèrent aussi le rendu d'origine à 24 images/s,
+plus « cinéma ». Essayez sur un extrait.
+
 ## Fonctions
 
 - Choix de la vidéo (bouton ou glisser-déposer), avec résolution, images/s, durée et format affichés
@@ -30,17 +47,23 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 | | Windows | macOS (expérimental, **jamais testé sur un Mac**) |
 |---|---|---|
 | Système | Windows 10 ou 11, 64 bits | macOS 15 (Sequoia) ou plus récent |
-| Carte graphique | NVIDIA | puce Apple (M1 et suivantes) conseillée |
+| Carte graphique | NVIDIA conseillée ; AMD ou Intel possibles (**jamais testées**) | puce Apple (M1 et suivantes) conseillée |
 | Python | 3.13 conseillé (3.12 minimum) | 3.13 conseillé |
 | FFmpeg | téléchargé automatiquement | à installer avec Homebrew |
 
 Il faut aussi une connexion Internet et de la place pour les vidéos produites.
 Testé sur **un seul PC** : portable Windows avec RTX 3050 Ti (4 Go), Python 3.13.
 
+**Choix de la carte**, automatique : NVIDIA s'il y en a une, sinon carte AMD Radeon, puis Intel Arc, puis puce
+intégrée AMD, puis puce intégrée Intel. Sur une puce intégrée, attendez-vous à une conversion très lente.
+L'encodeur proposé par défaut est **AV1** : par la carte si elle sait l'encoder (RTX 40+, Radeon RX 7000+, Intel Arc),
+sinon par le processeur (plus lent). Pour aller plus vite, choisissez le HEVC de votre carte.
+
 ## Installation pas à pas sur Windows
 
-### 1. Mettre à jour le pilote NVIDIA
-Ouvrez l'application **NVIDIA App** (ou allez sur <https://www.nvidia.com/fr-fr/drivers/>) et installez le dernier pilote.
+### 1. Mettre à jour le pilote graphique
+NVIDIA : ouvrez l'application **NVIDIA App** (ou <https://www.nvidia.com/fr-fr/drivers/>). AMD ou Intel : installez
+le dernier pilote depuis le site du fabricant.
 
 ### 2. Installer Python
 1. Téléchargez l'installateur **Python 3.13 (64 bits)** :
@@ -120,7 +143,7 @@ Différences avec Windows : encodage par la puce Apple (VideoToolbox) au lieu de
 |---|---|
 | Facteur | ×2 le plus souvent ; ×4 demande environ trois fois plus de calculs |
 | Modèle | Qualité (4.26) pour l'image ; Rapide (4.6) pour gagner du temps |
-| Encodeur | HEVC NVIDIA (voir ci-dessous) |
+| Encodeur | AV1 (par défaut) ; HEVC pour aller plus vite (voir ci-dessous) |
 | Format | `.mkv` pour garder les sous-titres |
 | Moteur | Vulkan |
 
@@ -128,15 +151,17 @@ Différences avec Windows : encodage par la puce Apple (VideoToolbox) au lieu de
 
 | Encodeur | Intérêt | Remarques |
 |---|---|---|
-| **HEVC NVIDIA** (par défaut) | bon compromis | rapide |
+| HEVC NVIDIA | bon compromis | rapide |
 | HEVC x265 | garde les informations HDR10 | très lent |
 | H.264 NVIDIA ou x264 | lu pratiquement partout | fichier plus gros, 8 bits, refusé pour le HDR |
-| AV1 NVIDIA | petit fichier, rapide | carte RTX 40 ou plus récente |
-| AV1 processeur (SVT-AV1) | plus compact que HEVC | appareils récents, lent |
+| **AV1 NVIDIA** (par défaut si possible) | petit fichier, rapide | carte RTX 40 ou plus récente |
+| HEVC, H.264, AV1 AMD | rapide | Radeon ; AV1 à partir des RX 7000 ; jamais testés |
+| HEVC, H.264, AV1 Intel | rapide | Quick Sync ; AV1 sur puces récentes ; jamais testés |
+| **AV1 processeur** (SVT-AV1, par défaut sinon) | plus compact que HEVC | appareils récents, lent |
 | H.266/VVC | très compact | peu de lecteurs (pas VLC 3.0), extrêmement lent |
 | AV2 | expérimental | voir ci-dessous |
 
-Les choix impossibles sur votre PC sont grisés. **Qualité** : maximale, haute ou compacte.
+Les choix impossibles sur votre PC sont grisés (ceux d'AMD et d'Intel sont masqués). **Qualité** : maximale, haute ou compacte.
 **Vitesse d'encodage** : rapide, soignée ou poussée. Comparez sur un extrait avant de convertir un film entier.
 
 ### AV2 (expérimental)

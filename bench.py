@@ -30,7 +30,7 @@ if __name__ == "__main__":
         mesurer(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
         sys.exit()
     SORTIE.unlink(missing_ok=True)
-    gpu = moteur.carte_nvidia()
+    gpu = moteur.carte_graphique()
     noter(f"Carte NVIDIA : {gpu}")
     for modele in ("rife-v4.26", "rife-v4.6"):
         for fils in (1, 2, 3):

@@ -110,7 +110,20 @@ def plan(info, debut=None, fin=None):
 ENCODEURS = {
     "nvenc": ("HEVC · Apple (rapide)" if MAC else "HEVC · NVIDIA (rapide)",
               "hevc_videotoolbox" if MAC else "hevc_nvenc",
-              "<b>HEVC</b> (conseillé) : bon compromis, lu par la plupart des appareils récents."),
+              "<b>HEVC</b> : rapide, bon compromis, lu par la plupart des appareils récents."),
+    # encodeurs matériels AMD (AMF) et Intel (Quick Sync), proposés seulement si la carte les accepte
+    "hevc_amf": ("HEVC · AMD (rapide)", "hevc_amf",
+                 "<b>HEVC AMD</b> : encodage rapide par une carte Radeon."),
+    "hevc_qsv": ("HEVC · Intel (rapide)", "hevc_qsv",
+                 "<b>HEVC Intel</b> : encodage rapide par la puce graphique Intel (Quick Sync)."),
+    "h264_amf": ("H.264 · AMD (rapide)", "h264_amf",
+                 "<b>H.264 AMD</b> : lu pratiquement partout. 8 bits, pas de HDR."),
+    "h264_qsv": ("H.264 · Intel (rapide)", "h264_qsv",
+                 "<b>H.264 Intel</b> : lu pratiquement partout. 8 bits, pas de HDR."),
+    "av1_amf": ("AV1 · AMD (RX 7000+)", "av1_amf",
+                "<b>AV1 AMD</b> : petit et rapide ; demande une Radeon RX 7000 ou plus récente."),
+    "av1_qsv": ("AV1 · Intel (Arc)", "av1_qsv",
+                "<b>AV1 Intel</b> : petit et rapide ; demande une puce Intel récente (Arc)."),
     "x265": ("HEVC · x265 (très lent)", "libx265",
              "<b>x265</b> : HEVC calculé par le processeur. Très lent, garde les infos HDR10."),
     "h264_nvenc": ("H.264 · Apple (rapide)" if MAC else "H.264 · NVIDIA (rapide)",
@@ -129,13 +142,18 @@ ENCODEURS = {
             "<b>AV2 : expérimental.</b> Vidéo <b>.ivf sans son</b> (son et sous-titres dans un .mka à part), "
             "<b>illisible dans la plupart des lecteurs</b>. Extrêmement lent."),
 }
-SANS_HDR = {"h264_nvenc", "x264"}
+SANS_HDR = {"h264_nvenc", "h264_amf", "h264_qsv", "x264"}
+# AV1 par défaut : par la carte si elle sait l'encoder, sinon par le processeur ; à défaut HEVC
+PAR_DEFAUT = ("av1_nvenc", "av1_amf", "av1_qsv", "svtav1", "nvenc", "hevc_amf", "hevc_qsv", "x265")
+MATERIELS = ("_nvenc", "_amf", "_qsv", "_videotoolbox")
 QUALITES = {"maximale": "Qualité maximale", "haute": "Qualité haute", "compacte": "Fichier compact"}
 VITESSES = {"rapide": "Encodage rapide", "normale": "Encodage soigné", "lente": "Encodage poussé (lent)"}
 # Réglage de qualité de chaque encodeur (plus petit = meilleur) : maximale, haute, compacte
 _NIVEAUX = {"nvenc": (16, 21, 27), "x265": (16, 20, 25), "h264_nvenc": (16, 21, 26), "x264": (16, 19, 23),
             "av1_nvenc": (20, 27, 34), "svtav1": (18, 25, 32), "vvenc": (22, 27, 32),
-            "av2": (90, 120, 150)}  # échelle AV2 : 0 à 255
+            "av2": (90, 120, 150),  # échelle AV2 : 0 à 255
+            "hevc_amf": (18, 23, 28), "h264_amf": (18, 22, 27), "av1_amf": (70, 100, 130),  # AV1 : 0 à 255
+            "hevc_qsv": (18, 22, 27), "h264_qsv": (18, 22, 27), "av1_qsv": (20, 27, 34)}
 _PRESETS = {"x265": ("fast", "medium", "slow"), "x264": ("fast", "medium", "slow"),
             "svtav1": ("8", "6", "4"), "vvenc": ("faster", "fast", "medium")}
 
@@ -156,10 +174,11 @@ def encodeurs_disponibles():
             continue
         if not re.search(rf"\s{lib}\s", liste):
             continue
-        if lib.endswith(("_nvenc", "_videotoolbox")) and _sortie(
-                [str(FFMPEG), "-v", "error", "-f", "lavfi", "-i", "color=s=640x360:d=0.2", "-c:v", lib,
-                 "-pix_fmt", "yuv420p", "-f", "null", "-"]).returncode:
-            continue
+        if lib.endswith(MATERIELS):  # FFmpeg les contient tous : seul un essai dit si la carte les accepte
+            pix = "nv12" if cle in SANS_HDR or lib.endswith(("_nvenc", "_videotoolbox")) else "p010le"
+            if _sortie([str(FFMPEG), "-v", "error", "-f", "lavfi", "-i", "color=s=640x360:d=0.2", "-c:v", lib,
+                        "-pix_fmt", pix, "-f", "null", "-"]).returncode:
+                continue
         ok.add(cle)
     return ok
 
@@ -178,6 +197,14 @@ def options_video(job):
             qualite = ["-b:v", ("12M", "8M", "5M")[q]]
         profil = [] if h264 else ["-profile:v", "main10"]
         return ["-c:v", lib, *qualite, *profil, *format_materiel]
+    if lib.endswith("_amf"):
+        profil = ["-profile:v", "main10"] if cle == "hevc_amf" else ["-bitdepth", "10"] if cle == "av1_amf" else []
+        return ["-c:v", lib, "-quality", ("speed", "balanced", "quality")[v], "-rc", "cqp", "-qp_i", niveau,
+                "-qp_p", niveau, *profil, "-pix_fmt", "nv12" if h264 else "p010le"]
+    if lib.endswith("_qsv"):
+        profil = ["-profile:v", "main10"] if cle == "hevc_qsv" else []
+        return ["-c:v", lib, "-preset", ("veryfast", "medium", "veryslow")[v], "-global_quality", niveau,
+                *profil, "-pix_fmt", "nv12" if h264 else "p010le"]
     if lib.endswith("_nvenc"):
         profil = ["-profile:v", "main10"] if cle == "nvenc" else []
         passes = ["-multipass", "fullres"] if v == 2 else []
@@ -634,19 +661,35 @@ def travail(job):
     video.flush()
 
 
-def carte_nvidia():
-    """Numéro Vulkan de la carte NVIDIA (la n° 0 est souvent la puce Intel). Sur Mac : la carte n° 0."""
+def choisir_carte(liste):
+    """(numéro, fabricant) de la meilleure carte : NVIDIA, puis carte AMD dédiée, Intel Arc, AMD intégrée,
+    Intel intégrée. None si aucune."""
+    cartes = []
+    for ligne in liste.splitlines():
+        m = re.search(r"(\d+)\D{0,3}(NVIDIA|AMD|ATI |Radeon|Intel)", ligne)
+        if not m or "Direct3D" in ligne or "Microsoft" in ligne:
+            continue
+        fabricant = {"Radeon": "AMD", "ATI ": "AMD"}.get(m.group(2), m.group(2))
+        if fabricant == "NVIDIA":
+            rang = 0
+        elif fabricant == "AMD":  # « Radeon Graphics », « Vega 8 », « 780M » : puce intégrée au processeur
+            rang = 3 if re.search(r"Radeon(\(TM\))? (Graphics|Vega|\d{3}M\b)", ligne) else 1
+        else:
+            rang = 2 if "Arc" in ligne else 4
+        cartes.append((rang, int(m.group(1)), fabricant))
+    return min(cartes)[1:] if cartes else None
+
+
+def carte_graphique():
+    """Numéro Vulkan de la carte qui calculera (la n° 0 est souvent la puce intégrée). Sur Mac : la n° 0."""
     if MAC:
         return 0
     code = ("import sys, vapoursynth as vs; c=vs.core; c.std.LoadPlugin(sys.argv[1]);"
             "b=c.std.BlankClip(format=vs.RGBS,width=64,height=64,length=2);"
             "c.rife.RIFE(b,model_path=sys.argv[2],list_gpu=True).get_frame(0)")
     r = _sortie([CMD_TRAVAIL[0], "-c", code, str(DLL), str(ROOT / "rife" / "models" / "rife-v4.6")])
-    for ligne in (r.stderr + r.stdout).splitlines():
-        m = re.search(r"(\d+)\D{0,3}NVIDIA", ligne)
-        if m and "Direct3D" not in ligne:
-            return int(m.group(1))
-    return None
+    carte = choisir_carte(r.stderr + r.stdout)
+    return carte[0] if carte else None
 
 
 # ---------- finalisation ----------

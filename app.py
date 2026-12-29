@@ -78,9 +78,9 @@ class Tache(QThread):
         try:
             if self.conversion.job["gpu"] is None:
                 self.noter("Recherche de la carte graphique…")
-                gpu = moteur.carte_nvidia()
+                gpu = moteur.carte_graphique()
                 if gpu is None:
-                    raise RuntimeError("Carte NVIDIA introuvable.")
+                    raise RuntimeError("Aucune carte graphique compatible trouvée (NVIDIA, AMD ou Intel avec Vulkan).")
                 self.conversion.job["gpu"] = gpu
                 self.noter(f"Carte graphique : n° {gpu}")
             if not self.conversion.annule:
@@ -166,16 +166,17 @@ class Fenetre(QWidget):
         self.modele.setCurrentIndex(1)
         self.encodeur = QComboBox()
         disponibles = moteur.encodeurs_disponibles()
-        for cle, (nom, _, _) in moteur.ENCODEURS.items():
+        for cle, (nom, lib, _) in moteur.ENCODEURS.items():
+            if cle not in disponibles and lib.endswith(("_amf", "_qsv")):
+                continue  # encodeurs AMD ou Intel : masqués quand la carte ne les a pas
             self.encodeur.addItem(nom, cle)
             if cle not in disponibles:  # grisé, avec la raison au survol
                 element = self.encodeur.model().item(self.encodeur.count() - 1)
                 element.setEnabled(False)
                 element.setToolTip("Indisponible avec cette carte graphique ou ce FFmpeg.")
-        for i in range(self.encodeur.count()):  # premier choix possible
-            if self.encodeur.itemData(i) in disponibles:
-                self.encodeur.setCurrentIndex(i)
-                break
+        defaut = next((c for c in moteur.PAR_DEFAUT if c in disponibles), None)
+        if defaut:
+            self.encodeur.setCurrentIndex(self.encodeur.findData(defaut))
         for liste in (self.modele, self.encodeur):
             liste.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             liste.setMinimumContentsLength(16)
@@ -320,7 +321,7 @@ class Fenetre(QWidget):
         bulle(self.cible, "Images par seconde du fichier créé. Saisissez une valeur ou utilisez ×2, ×2,5, ×4.")
         bulle(self.moteur_rife, "Ce qui exécute RIFE sur la carte graphique. Vulkan est conseillé sur ce PC.")
         bulle(self.modele, "Rapide 4.6 : gagne du temps. Qualité 4.26 : image plus propre, plus lent.")
-        bulle(self.encodeur, "Format de la vidéo produite. HEVC NVIDIA conseillé. Les choix grisés ne sont "
+        bulle(self.encodeur, "Format de la vidéo produite. AV1 proposé par défaut ; HEVC est plus rapide. Les choix grisés ne sont "
                              "pas possibles sur ce PC.")
         bulle(self.qualite, "Maximale : fichier le plus gros. Compacte : nettement plus petit, avec une légère "
                             "perte visible surtout dans les détails et le grain.")
