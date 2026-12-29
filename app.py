@@ -165,19 +165,45 @@ class Fenetre(QWidget):
         self.modele.addItems(moteur.MODELES)
         self.modele.setCurrentIndex(1)
         self.encodeur = QComboBox()
-        self.encodeur.addItem("Apple HEVC (rapide)" if moteur.MAC else "NVIDIA HEVC (rapide)", "nvenc")
-        self.encodeur.addItem("x265 (très lent, garde les infos HDR10)", "x265")
+        disponibles = moteur.encodeurs_disponibles()
+        for cle, (nom, _, _) in moteur.ENCODEURS.items():
+            self.encodeur.addItem(nom, cle)
+            if cle not in disponibles:  # grisé, avec la raison au survol
+                element = self.encodeur.model().item(self.encodeur.count() - 1)
+                element.setEnabled(False)
+                element.setToolTip("Indisponible avec cette carte graphique ou ce FFmpeg.")
+        for i in range(self.encodeur.count()):  # premier choix possible
+            if self.encodeur.itemData(i) in disponibles:
+                self.encodeur.setCurrentIndex(i)
+                break
         for liste in (self.modele, self.encodeur):
             liste.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             liste.setMinimumContentsLength(16)
         ligne.addWidget(self.modele)
         ligne.addWidget(self.encodeur, 1)
         c.addLayout(ligne)
+        ligne = QHBoxLayout()
+        self.qualite, self.vitesse = QComboBox(), QComboBox()
+        for liste, choix, defaut in ((self.qualite, moteur.QUALITES, "maximale"),
+                                     (self.vitesse, moteur.VITESSES, "normale")):
+            for cle, nom in choix.items():
+                liste.addItem(nom, cle)
+            liste.setCurrentIndex(liste.findData(defaut))
+            liste.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            liste.setMinimumContentsLength(16)
+            ligne.addWidget(liste, 1)
+        c.addLayout(ligne)
         self.compatible = QCheckBox("Ajouter une piste son AAC (lecteur Windows)")
         self.compatible.setChecked(True)
         self.compatible.setToolTip("Si le son d'origine n'est pas lu partout (Opus, DTS, TrueHD…), ajoute une "
                                    "piste AAC placée en premier. Les pistes d'origine restent intactes.")
         c.addWidget(self.compatible)
+        self.rogner = QCheckBox("Retirer les bandes noires")
+        self.rogner.setChecked(True)
+        self.rogner.setToolTip("Parcourt tout le film avant la conversion. Seules les bandes noires présentes "
+                               "du début à la fin sont retirées (haut, bas, côtés). Décochez pour garder "
+                               "l'image d'origine.")
+        c.addWidget(self.rogner)
         self.explication = QLabel("", objectName="discret")
         self.explication.setWordWrap(True)
         c.addWidget(self.explication)
@@ -251,7 +277,7 @@ class Fenetre(QWidget):
         page.addStretch()
         self.dernier_point = 0
         self.cible.valueChanged.connect(self.actualiser_note)
-        for liste in (self.moteur_rife, self.modele, self.encodeur):
+        for liste in (self.moteur_rife, self.modele, self.encodeur, self.qualite, self.vitesse):
             liste.currentIndexChanged.connect(lambda _: self.expliquer())
         self.cible.valueChanged.connect(lambda _: self.expliquer())
         self.expliquer()
@@ -284,7 +310,12 @@ class Fenetre(QWidget):
         bulle(self.cible, "Images par seconde du fichier créé. Saisissez une valeur ou utilisez ×2, ×2,5, ×4.")
         bulle(self.moteur_rife, "Ce qui exécute RIFE sur la carte graphique. Vulkan est conseillé sur ce PC.")
         bulle(self.modele, "Rapide 4.6 : gagne du temps. Qualité 4.26 : image plus propre, plus lent.")
-        bulle(self.encodeur, "Compresse la vidéo. NVIDIA : rapide. x265 : très lent, garde les infos HDR10.")
+        bulle(self.encodeur, "Format de la vidéo produite. HEVC NVIDIA conseillé. Les choix grisés ne sont "
+                             "pas possibles sur ce PC.")
+        bulle(self.qualite, "Maximale : fichier le plus gros. Compacte : nettement plus petit, avec une légère "
+                            "perte visible surtout dans les détails et le grain.")
+        bulle(self.vitesse, "Un encodage plus poussé donne un fichier un peu plus petit ou plus propre, "
+                            "mais prend plus de temps.")
         bulle(self.essai, "Ne traite qu'un passage, pour juger le résultat avant de faire tout le film.")
         bulle(self.debut, "Début du passage, en secondes, minutes:secondes ou heures:minutes:secondes.")
         bulle(self.fin, "Fin du passage, en secondes, minutes:secondes ou heures:minutes:secondes.")
@@ -311,8 +342,10 @@ class Fenetre(QWidget):
         texte.append("<b>Rapide 4.6</b> : plus vite, un peu moins propre sur les mouvements complexes."
                      if self.modele.currentIndex() == 0 else
                      "<b>Qualité 4.26</b> : meilleure image, plus lent.")
-        texte.append("<b>NVENC</b> : encodage par la carte, rapide." if self.encodeur.currentData() == "nvenc"
-                     else "<b>x265</b> : très lent, à réserver aux extraits ou aux longues nuits.")
+        texte.append(moteur.ENCODEURS[self.encodeur.currentData()][2])
+        if self.info and self.info["transfert"] in ("smpte2084", "arib-std-b67") \
+                and self.encodeur.currentData() in moteur.SANS_HDR:
+            texte.append("<b>Vidéo HDR</b> : choisissez HEVC ou AV1, H.264 délaverait les couleurs.")
         if self.info and self.cible.value() > 2.6 * float(Fraction(self.info["fps"])):
             texte.append("<b>Attention</b> : ×4 demande environ trois fois plus de calculs que ×2.")
         self.explication.setText("<br>".join(texte))
@@ -324,7 +357,14 @@ class Fenetre(QWidget):
 <li><b>Moteur</b> : Vulkan fonctionne partout. TensorRT utilise le même RIFE, optimisé pour NVIDIA ;
 il demande plus de mémoire vidéo : avec 4 Go en 4K, il est beaucoup plus lent.</li>
 <li><b>Modèle</b> : Qualité 4.26 pour le résultat final, Rapide 4.6 si le temps compte.</li>
-<li><b>Encodeur</b> : NVIDIA HEVC en général. x265 conserve mieux les informations HDR10.</li>
+<li><b>Encodeur</b> (du plus lu au plus compact) :<br>
+<b>H.264</b> : lu partout, gros fichier, pas de HDR.<br>
+<b>HEVC</b> : conseillé. x265 est très lent mais garde les infos HDR10.<br>
+<b>AV1</b> : plus petit, appareils récents. Lent sans carte RTX 40 ou plus.<br>
+<b>H.266/VVC</b> : très compact, presque aucun lecteur (pas VLC actuel), extrêmement lent.<br>
+<b>AV2</b> : expérimental (version d'essai de SVT-AV2). Image seule en .ivf, son à part,
+peu de lecteurs la lisent (certaines versions récentes de VLC). À essayer sur un court extrait.</li>
+<li><b>Qualité</b> et <b>vitesse</b> : comparez sur un extrait d'une minute (taille du fichier et image).</li>
 <li>Pendant une conversion, <b>branchez le PC</b>, désactivez la mise en veille et fermez les jeux
 et lecteurs vidéo.</li>
 <li>La couche <b>Dolby Vision</b> est toujours perdue.</li>
@@ -475,13 +515,40 @@ et lecteurs vidéo.</li>
             a, b = (moteur.plan(self.info, secondes(self.debut.text()), secondes(self.fin.text()))
                     if self.essai.isChecked() else (None, None))
             dest = Path(self.destination.text().strip())
-            if dest.suffix.lower() not in (".mp4", ".mkv") or not dest.parent.is_dir():
+            av2 = self.encodeur.currentData() == "av2"
+            if av2:
+                dest = dest.with_suffix(".ivf")
+            elif dest.suffix.lower() == ".ivf":
+                dest = dest.with_suffix(".mkv")
+            if dest.suffix.lower() not in (".mp4", ".mkv", ".ivf") or not dest.parent.is_dir():
                 raise ValueError("Indiquez une destination .mp4 ou .mkv dans un dossier existant.")
+            self.destination.setText(str(dest))
         except ValueError as e:
             QMessageBox.warning(self, "Réglage à corriger", str(e))
             return
         if dest.exists() and QMessageBox.question(
                 self, "Remplacer ?", f"{dest.name} existe déjà. Le remplacer ?") != QMessageBox.Yes:
+            return
+        if self.info["transfert"] in ("smpte2084", "arib-std-b67") \
+                and self.encodeur.currentData() in moteur.SANS_HDR:
+            QMessageBox.warning(self, "Vidéo HDR", "H.264 ne convient pas à une vidéo HDR (couleurs délavées). "
+                                                   "Choisissez HEVC ou AV1.")
+            return
+        if av2 and QMessageBox.warning(
+                self, "AV2 expérimental",
+                "<b>À lire avant de continuer :</b><ul>"
+                "<li>La vidéo produite (.ivf) <b>n'a pas de son</b> ; le son et les sous-titres sont copiés "
+                "dans un fichier .mka à part.</li>"
+                "<li><b>Peu de lecteurs la lisent</b> : certaines versions récentes de VLC le font, pas VLC 3.0, "
+                "ni en général Windows, les téléviseurs et les téléphones.</li>"
+                "<li>Encodeur en version d'essai : un échec ou un fichier illisible est possible.</li>"
+                "<li>Extrêmement lent : commencez par un extrait de quelques secondes.</li>"
+                "<li>Les informations HDR ne sont pas conservées.</li></ul>"
+                "Lancer quand même ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if av2 and dest.with_suffix(".mka").exists() and QMessageBox.question(
+                self, "Remplacer ?", f"{dest.stem}.mka existe déjà. Le remplacer ?") != QMessageBox.Yes:
             return
         choix = self.moteur_rife.currentData()
         if choix == "tensorrt" and moteur.MODELES[self.modele.currentText()] not in moteur.modeles_trt():
@@ -491,11 +558,13 @@ et lecteurs vidéo.</li>
             return
         job = {"moteur": choix, "info": self.info, "premiere": a, "derniere": b, "fps_cible": str(cible), "gpu": 0 if choix == "tensorrt" else None,
                "modele": moteur.MODELES[self.modele.currentText()], "encodeur": self.encodeur.currentData(),
-               "compatible": self.compatible.isChecked()}
+               "compatible": self.compatible.isChecked(), "rogner": self.rogner.isChecked(),
+               "qualite": self.qualite.currentData(), "vitesse": self.vitesse.currentData()}
         self.tache = Tache(moteur.Conversion(job, dest))
         self.tache.progres.connect(self.avancer)
         self.tache.fini.connect(self.terminer)
         self.tache.message.connect(self.journal.appendPlainText)
+        self.tache.message.connect(self.suivre_etape)
         self.depart = None
         self.occupe(True)
         self.barre.setRange(0, 0)
@@ -511,6 +580,10 @@ et lecteurs vidéo.</li>
         for w in (self.b_source, self.b_lancer):
             w.setEnabled(not oui)
         self.b_annuler.setEnabled(oui)
+
+    def suivre_etape(self, texte):
+        if "bandes noires :" in texte.lower():  # avancement de la recherche, avant le calcul
+            self.etat.setText(texte.split("  ", 1)[-1])
 
     def avancer(self, fait, total):
         maintenant = time.monotonic()

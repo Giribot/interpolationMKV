@@ -13,7 +13,9 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 - Cadence ×2, ×2,5, ×4 ou valeur libre
 - Essai sur un **segment** : seule la zone utile du fichier est lue et indexée
 - Détection des changements de plan, pour ne pas mélanger deux scènes
-- Sortie HEVC 10 bits (NVIDIA NVENC ou x265), `.mkv` par défaut ou `.mp4`, balises de couleur HDR conservées
+- Choix de l'encodeur (H.264, HEVC, AV1, H.266/VVC, AV2 expérimental), de la qualité et de la vitesse
+- **Bandes noires** retirées automatiquement, seulement si elles sont présentes dans tout le film (désactivable)
+- Sortie `.mkv` par défaut ou `.mp4`, balises de couleur HDR conservées en HEVC et AV1
 - Toutes les pistes audio recopiées sans réencodage ; sous-titres gardés en `.mkv`
 - Piste **AAC** ajoutée en premier si le son d'origine (Opus, DTS, TrueHD…) n'est pas lu par le lecteur Windows
 - Les images d'origine ne passent pas par la conversion en RVB
@@ -117,9 +119,38 @@ Différences avec Windows : encodage par la puce Apple (VideoToolbox) au lieu de
 |---|---|
 | Facteur | ×2 le plus souvent ; ×4 demande environ trois fois plus de calculs |
 | Modèle | Qualité (4.26) pour l'image ; Rapide (4.6) pour gagner du temps |
-| Encodeur | NVIDIA HEVC ; x265 est très lent mais transmet mieux les informations HDR10 |
+| Encodeur | HEVC NVIDIA (voir ci-dessous) |
 | Format | `.mkv` pour garder les sous-titres |
 | Moteur | Vulkan |
+
+## Encodeurs
+
+| Encodeur | Intérêt | Remarques |
+|---|---|---|
+| **HEVC NVIDIA** (par défaut) | bon compromis | rapide |
+| HEVC x265 | garde les informations HDR10 | très lent |
+| H.264 NVIDIA ou x264 | lu pratiquement partout | fichier plus gros, 8 bits, refusé pour le HDR |
+| AV1 NVIDIA | petit fichier, rapide | carte RTX 40 ou plus récente |
+| AV1 processeur (SVT-AV1) | plus compact que HEVC | appareils récents, lent |
+| H.266/VVC | très compact | peu de lecteurs (pas VLC 3.0), extrêmement lent |
+| AV2 | expérimental | voir ci-dessous |
+
+Les choix impossibles sur votre PC sont grisés. **Qualité** : maximale, haute ou compacte.
+**Vitesse d'encodage** : rapide, soignée ou poussée. Comparez sur un extrait avant de convertir un film entier.
+
+### AV2 (expérimental)
+
+L'encodeur [SVT-AV2](https://github.com/AOMediaCodec/SVT-AV2) **n'est pas fourni** : le choix reste grisé tant que
+`bin/svtav2.exe` n'existe pas. Il faut le compiler soi-même à partir de son dépôt et le placer dans ce dossier.
+La sortie est une vidéo `.ivf` **sans son** (son et sous-titres copiés dans un `.mka`), sans informations HDR,
+que peu de lecteurs savent lire.
+
+## Bandes noires
+
+Avant la conversion, le programme parcourt les images clés de tout le film et ne retire que ce qui reste noir
+du début à la fin, en haut, en bas ou sur les côtés. Un plan plein cadre très bref entre deux images clés peut
+échapper à la recherche. Les sous-titres en images (PGS) peuvent se retrouver mal placés : essayez d'abord un
+segment, et décochez « Retirer les bandes noires » si besoin.
 
 ## Performances mesurées
 
@@ -146,6 +177,7 @@ Il n'a pas été testé sur une carte disposant de plus de mémoire.
 ## Limites
 
 - La couche **Dolby Vision** est perdue. Avec une base HDR10, le résultat reste en HDR ; un profil 5 donne des couleurs fausses.
+- La recherche des bandes noires allonge la préparation, puisqu'elle parcourt tout le film.
 - La vidéo est **réencodée** : haute qualité, mais pas identique au bit près.
 - Les images inventées peuvent présenter des défauts sur les mouvements rapides ou complexes.
 - Pas de reprise après une erreur, une coupure ou un plantage.
@@ -155,6 +187,7 @@ Il n'a pas été testé sur une carte disposant de plus de mémoire.
 
 - Installation : `installation.log` (ou `installation_trt.log`).
 - Conversion : `log.txt`. **Il contient les chemins de vos fichiers** : relisez-le avant de le partager.
+- Un encodeur est grisé : votre carte graphique ou votre FFmpeg ne le permet pas.
 - « Encodage materiel indisponible » : mettez le pilote à jour ou choisissez x265.
 - « Python 3.12 ou plus recent introuvable » : réinstallez Python (étape 2).
 - **Pas de son** dans le lecteur multimédia de Windows : glissez le film sur `compatible.bat`, qui crée une copie
@@ -181,7 +214,8 @@ Téléchargés à l'installation, non inclus dans ce dépôt, chacun sous sa pro
 [BestSource](https://github.com/vapoursynth/bestsource),
 [FFmpeg](https://ffmpeg.org) ([builds BtbN](https://github.com/BtbN/FFmpeg-Builds)),
 [PySide6](https://pypi.org/project/PySide6/),
-[vs-rife](https://github.com/HolyWu/vs-rife).
+[vs-rife](https://github.com/HolyWu/vs-rife),
+[SVT-AV2](https://github.com/AOMediaCodec/SVT-AV2) (facultatif).
 
 ## Auteur
 

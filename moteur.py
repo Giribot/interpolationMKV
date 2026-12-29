@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent
 EXE = ".exe" if os.name == "nt" else ""
 FFMPEG = ROOT / "bin" / ("ffmpeg" + EXE)
 FFPROBE = ROOT / "bin" / ("ffprobe" + EXE)
+SVTAV2 = ROOT / "bin" / ("svtav2" + EXE)  # encodeur AV2 expérimental (github.com/AOMediaCodec/SVT-AV2)
 MAC = sys.platform == "darwin"  # version macOS : expérimentale
 if MAC:
     DLL = ROOT / "rife" / f"librife_macos_{'arm64' if platform.machine() == 'arm64' else 'x86-64'}.dylib"
@@ -101,6 +102,190 @@ def plan(info, debut=None, fin=None):
     if b - a < 2:
         raise ValueError("Le segment est vide : vérifiez le début et la fin.")
     return a, b
+
+
+# ---------- encodeurs ----------
+
+# clé : (nom affiché, encodeur FFmpeg, explication)
+ENCODEURS = {
+    "nvenc": ("HEVC · Apple (rapide)" if MAC else "HEVC · NVIDIA (rapide)",
+              "hevc_videotoolbox" if MAC else "hevc_nvenc",
+              "<b>HEVC</b> (conseillé) : bon compromis, lu par la plupart des appareils récents."),
+    "x265": ("HEVC · x265 (très lent)", "libx265",
+             "<b>x265</b> : HEVC calculé par le processeur. Très lent, garde les infos HDR10."),
+    "h264_nvenc": ("H.264 · Apple (rapide)" if MAC else "H.264 · NVIDIA (rapide)",
+                   "h264_videotoolbox" if MAC else "h264_nvenc",
+                   "<b>H.264</b> : lu pratiquement partout, fichier plus gros. 8 bits, pas de HDR."),
+    "x264": ("H.264 · x264 (lent)", "libx264",
+             "<b>x264</b> : H.264 par le processeur, plus petit que la version carte. 8 bits, pas de HDR."),
+    "av1_nvenc": ("AV1 · NVIDIA (RTX 40+)", "av1_nvenc",
+                  "<b>AV1 NVIDIA</b> : fichier petit et rapide ; demande une carte RTX 40 ou plus récente."),
+    "svtav1": ("AV1 · processeur (lent)", "libsvtav1",
+               "<b>AV1</b> : plus petit que HEVC, lu par les appareils récents seulement. Lent."),
+    "vvenc": ("H.266/VVC (extrêmement lent)", "libvvenc",
+              "<b>H.266/VVC</b> : la plus forte compression, mais <b>VLC actuel et la plupart des appareils "
+              "ne le lisent pas</b>. Extrêmement lent : à essayer sur un court extrait."),
+    "av2": ("AV2 · expérimental (sans son)", "svtav2",
+            "<b>AV2 : expérimental.</b> Vidéo <b>.ivf sans son</b> (son et sous-titres dans un .mka à part), "
+            "<b>illisible dans la plupart des lecteurs</b>. Extrêmement lent."),
+}
+SANS_HDR = {"h264_nvenc", "x264"}
+QUALITES = {"maximale": "Qualité maximale", "haute": "Qualité haute", "compacte": "Fichier compact"}
+VITESSES = {"rapide": "Encodage rapide", "normale": "Encodage soigné", "lente": "Encodage poussé (lent)"}
+# Réglage de qualité de chaque encodeur (plus petit = meilleur) : maximale, haute, compacte
+_NIVEAUX = {"nvenc": (16, 21, 27), "x265": (16, 20, 25), "h264_nvenc": (16, 21, 26), "x264": (16, 19, 23),
+            "av1_nvenc": (20, 27, 34), "svtav1": (18, 25, 32), "vvenc": (22, 27, 32),
+            "av2": (90, 120, 150)}  # échelle AV2 : 0 à 255
+_PRESETS = {"x265": ("fast", "medium", "slow"), "x264": ("fast", "medium", "slow"),
+            "svtav1": ("8", "6", "4"), "vvenc": ("faster", "fast", "medium")}
+
+
+def encodeurs_disponibles():
+    """Clés des encodeurs utilisables avec ce FFmpeg et cette carte (les encodeurs matériels sont essayés)."""
+    if not FFMPEG.exists():
+        return set(ENCODEURS)
+    liste = _sortie([str(FFMPEG), "-hide_banner", "-encoders"]).stdout
+    ok = set()
+    for cle, (_, lib, _) in ENCODEURS.items():
+        if cle == "av2":  # programme à part, pas dans FFmpeg
+            try:
+                if SVTAV2.exists() and not _sortie([str(SVTAV2), "--version"]).returncode:
+                    ok.add(cle)
+            except OSError:  # bloqué par Windows ou l'antivirus
+                pass
+            continue
+        if not re.search(rf"\s{lib}\s", liste):
+            continue
+        if lib.endswith(("_nvenc", "_videotoolbox")) and _sortie(
+                [str(FFMPEG), "-v", "error", "-f", "lavfi", "-i", "color=s=640x360:d=0.2", "-c:v", lib,
+                 "-pix_fmt", "yuv420p", "-f", "null", "-"]).returncode:
+            continue
+        ok.add(cle)
+    return ok
+
+
+def options_video(job):
+    cle = job["encodeur"]
+    q = list(QUALITES).index(job.get("qualite", "maximale"))
+    v = list(VITESSES).index(job.get("vitesse", "normale"))
+    lib, niveau = ENCODEURS[cle][1], str(_NIVEAUX[cle][q])
+    h264 = cle in SANS_HDR
+    format_materiel = ["-profile:v", "high", "-pix_fmt", "yuv420p"] if h264 else ["-pix_fmt", "p010le"]
+    if lib.endswith("_videotoolbox"):  # encodeurs matériels d'Apple
+        if platform.machine() == "arm64":
+            qualite = ["-q:v", ("65", "55", "45")[q]]
+        else:  # Mac Intel : débit fixe
+            qualite = ["-b:v", ("12M", "8M", "5M")[q]]
+        profil = [] if h264 else ["-profile:v", "main10"]
+        return ["-c:v", lib, *qualite, *profil, *format_materiel]
+    if lib.endswith("_nvenc"):
+        profil = ["-profile:v", "main10"] if cle == "nvenc" else []
+        passes = ["-multipass", "fullres"] if v == 2 else []
+        return ["-c:v", lib, "-preset", "p4" if v == 0 else "p7", "-tune", "hq", "-rc", "vbr", "-cq", niveau,
+                "-b:v", "0", "-spatial-aq", "1", *passes, *profil, *format_materiel]
+    options = ["-c:v", lib, "-preset", _PRESETS[cle][v], "-qp" if cle == "vvenc" else "-crf", niveau,
+               "-pix_fmt", "yuv420p" if h264 else "yuv420p10le"]
+    if cle == "x265" and _x265_hdr(job["info"]):
+        options += ["-x265-params", _x265_hdr(job["info"])]
+    return options
+
+
+def commande_av2(job, sortie):
+    """L'AV2 n'est pas dans FFmpeg : les images vont directement à l'encodeur, qui écrit un .ivf."""
+    q = list(QUALITES).index(job.get("qualite", "maximale"))
+    v = list(VITESSES).index(job.get("vitesse", "normale"))
+    return [str(SVTAV2), "-i", "stdin", "-b", str(sortie), "--crf", str(_NIVEAUX["av2"][q]),
+            "--preset", ("5", "4", "2")[v], "--progress", "0"]
+
+
+def extraire_son(source, sortie, noter):
+    """Son et sous-titres d'origine dans un .mka, à côté de la vidéo AV2 qui n'en contient pas."""
+    cmd = [str(FFMPEG), "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-i", str(source),
+           "-map", "0:a?", "-map", "1:s?", "-c", "copy", str(sortie)]
+    noter("Copie du son et des sous-titres dans " + str(sortie))
+    r = _sortie(cmd)
+    if r.returncode:
+        raise RuntimeError("Copie du son :\n" + r.stderr.strip()[-800:])
+
+
+def marque_hevc(chemin):
+    """-tag hvc1 (exigé par les lecteurs Apple) seulement si la vidéo est en HEVC."""
+    r = _sortie([str(FFPROBE), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "stream=codec_name", "-of", "csv=p=0", str(chemin)])
+    return ["-tag:v", "hvc1"] if r.stdout.strip().startswith("hevc") else []
+
+
+# ---------- bandes noires ----------
+
+_bords_connus = {}  # résultat par fichier, pour ne pas reparcourir le film après un essai
+
+
+def _parcourir(info, images_cles, noter, processus, annule):
+    """Zone qui contient tout ce qui s'est affiché : (x1, x2, y1, y2), et nombre d'images examinées."""
+    cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "info", "-noautorotate"]
+    if images_cles:
+        cmd += ["-skip_frame", "nokey"]
+    cmd += ["-i", info["chemin"], "-map", "0:v:0", "-an", "-sn", "-fps_mode", "passthrough",
+            "-vf", "cropdetect=limit=0.094:round=2:reset=0", "-f", "null", "-"]
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                         errors="replace", creationflags=SANS_FENETRE)
+    processus[:] = [p]
+    zone, images, palier, fin = None, 0, 10, []
+    for ligne in p.stderr:  # le mode texte coupe aussi sur les retours chariot
+        if annule():
+            p.kill()
+            break
+        m = re.search(r"x1:(\d+) x2:(\d+) y1:(\d+) y2:(\d+) w:\d", ligne)
+        if m:
+            zone = tuple(map(int, m.groups()))  # cumulée depuis le début (reset=0)
+            continue
+        fin = (fin + [ligne.strip()])[-6:]
+        m = re.search(r"frame= *(\d+)", ligne)
+        if m:
+            images = int(m.group(1))
+        m = re.search(r"time=(\d+):(\d+):([\d.]+)", ligne)
+        if m and info["duree"]:
+            fait = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+            if 100 * fait / info["duree"] >= palier:
+                noter(f"Recherche des bandes noires : {min(palier, 100)} %")
+                palier += 10
+    if p.wait() and not annule():
+        raise RuntimeError("Recherche des bandes noires :\n" + "\n".join(fin))
+    return zone, images
+
+
+def detecter_bords(info, noter, processus, annule):
+    """Lignes à retirer [gauche, droite, haut, bas] parce qu'elles sont noires dans TOUT le film
+    (haut/bas, côtés, ou les deux), ou None s'il n'y a rien à retirer."""
+    cle = (info["chemin"], os.path.getmtime(info["chemin"]))
+    if cle not in _bords_connus:
+        noter("Recherche des bandes noires sur tout le film…")
+        zone, images = _parcourir(info, True, noter, processus, annule)
+        if not annule() and images < info["duree"] / 15:  # trop peu d'images clés pour être sûr
+            noter("Images clés trop espacées : examen de toutes les images (plus long).")
+            zone, images = _parcourir(info, False, noter, processus, annule)
+        if annule():
+            return None
+        rognage = None
+        if zone:
+            x1, x2, y1, y2 = zone
+            l, h = info["largeur"], info["hauteur"]
+            marges = [x1 // 2 * 2, max(l - 1 - x2, 0) // 2 * 2, y1 // 2 * 2, max(h - 1 - y2, 0) // 2 * 2]
+            for a, b in ((0, 1), (2, 3)):  # moins de 8 lignes en tout : ce n'est pas une bande
+                if marges[a] + marges[b] < 8:
+                    marges[a] = marges[b] = 0
+            # Une zone trop petite (film très sombre, mesure douteuse) n'est pas rognée.
+            if any(marges) and l - marges[0] - marges[1] >= l / 2 and h - marges[2] - marges[3] >= h / 2:
+                rognage = marges
+        _bords_connus[cle] = rognage
+    rognage = _bords_connus[cle]
+    if rognage:
+        g, d, haut, bas = rognage
+        noter(f"Bandes noires présentes dans tout le film : retrait de {haut} lignes en haut, {bas} en bas, "
+              f"{g} à gauche, {d} à droite. Image : {info['largeur'] - g - d}×{info['hauteur'] - haut - bas}.")
+    else:
+        noter("Aucune bande noire permanente : l'image est gardée entière.")
+    return rognage
 
 
 def _x265_hdr(info):
@@ -226,17 +411,7 @@ def commande_ffmpeg(job, sortie, extrait=None):
     cmd += ["-map_metadata", "1", "-map_chapters", "-1" if segment else "1",
             "-fps_mode", "passthrough", "-c:a", "copy", *reglages, "-c:s", codec_st(info),
             "-max_muxing_queue_size", "9999"]
-    if job["encodeur"] == "nvenc" and MAC:  # encodeur matériel d'Apple
-        qualite = ["-q:v", "65"] if platform.machine() == "arm64" else ["-b:v", "12M"]  # Mac Intel : débit fixe
-        cmd += ["-c:v", "hevc_videotoolbox", *qualite, "-profile:v", "main10", "-pix_fmt", "p010le"]
-    elif job["encodeur"] == "nvenc":
-        cmd += ["-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "16",
-                "-b:v", "0", "-spatial-aq", "1", "-profile:v", "main10", "-pix_fmt", "p010le"]
-    else:
-        cmd += ["-c:v", "libx265", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p10le"]
-        hdr = _x265_hdr(info)
-        if hdr:
-            cmd += ["-x265-params", hdr]
+    cmd += options_video(job)
     for option, cle in (("-color_primaries", "primaires"), ("-color_trc", "transfert"),
                         ("-colorspace", "matrice"), ("-color_range", "plage")):
         if info[cle] and info[cle] != "unknown":
@@ -246,7 +421,9 @@ def commande_ffmpeg(job, sortie, extrait=None):
     if not mkv:
         # Écrit par fragments : lisible pendant la conversion et récupérable après un arrêt.
         # L'index complet est créé ensuite par finaliser().
-        cmd += ["-tag:v", "hvc1", "-movflags", "+frag_keyframe+empty_moov+delay_moov+default_base_moof",
+        if ENCODEURS[job["encodeur"]][1].startswith(("hevc", "libx265")):
+            cmd += ["-tag:v", "hvc1"]
+        cmd += ["-movflags", "+frag_keyframe+empty_moov+delay_moov+default_base_moof",
                 "-frag_duration", "2000000", "-strict", "experimental"]
     return cmd + [str(sortie)] + sortie_apercu(info)
 
@@ -326,6 +503,9 @@ def travail(job):
         dire(f"Début du segment : image {bas} du prélèvement")
         clip = clip[bas:bas + nombre]
     clip = core.std.AssumeFPS(clip, fpsnum=fps.numerator, fpsden=fps.denominator)
+    if job.get("rognage") and (clip.width, clip.height) == (info["largeur"], info["hauteur"]):
+        clip = core.std.Crop(clip, *job["rognage"])
+        dire(f"Bandes noires retirées : image {clip.width}×{clip.height}")
     matrice = {"bt709": "709", "bt2020nc": "2020ncl", "bt470bg": "470bg", "smpte170m": "170m"}.get(
         info["matrice"], "709" if info["hauteur"] >= 720 else "170m")
     plage = "full" if info["plage"] == "pc" else "limited"
@@ -434,7 +614,7 @@ def finaliser(partiel, destination, noter, duree=None, son=None, info=None, job=
     if son:
         cmd += [*reglages, "-c:s", codec_st(info)]
     if destination.suffix.lower() == ".mp4":
-        cmd += ["-tag:v", "hvc1", "-movflags", "+faststart", "-strict", "experimental"]
+        cmd += [*marque_hevc(partiel), "-movflags", "+faststart", "-strict", "experimental"]
     cmd.append(str(temporaire))
     noter("Création de l'index du fichier…")
     noter(subprocess.list2cmdline(cmd))
@@ -506,6 +686,12 @@ class Conversion:
                 raise RuntimeError(titre + "\n" + "\n".join(dernieres))
 
         try:
+            if self.job.get("rogner"):
+                self.job["rognage"] = detecter_bords(self.job["info"], noter, self.processus,
+                                                     lambda: self.annule)
+                if self.annule:
+                    return False
+                fichier_job.write_text(json.dumps(self.job), encoding="utf-8")
             if self.job["premiere"] is not None:
                 etape(commande_prelevement(self.job, prelevement), "Prélèvement de la zone du segment…")
                 if self.annule:
@@ -517,7 +703,9 @@ class Conversion:
                           "Découpe de l'audio du segment…")
             if self.annule:
                 return False
-            cmd = commande_ffmpeg(self.job, partiel, extrait if extrait_utile else None)
+            av2 = self.job["encodeur"] == "av2"
+            cmd = (commande_av2(self.job, partiel) if av2
+                   else commande_ffmpeg(self.job, partiel, extrait if extrait_utile else None))
             noter(subprocess.list2cmdline(cmd))
             programme = list(CMD_TRAVAIL)
             if self.job.get("moteur") == "tensorrt":
@@ -529,7 +717,8 @@ class Conversion:
                                         creationflags=SANS_FENETRE)
             self.processus.append(encodage)
             calcul.stdout.close()
-            lecteur = threading.Thread(target=lire, args=(encodage.stderr, "[ffmpeg] "), daemon=True)
+            lecteur = threading.Thread(target=lire, args=(encodage.stderr, "[AV2] " if av2 else "[ffmpeg] "),
+                                       daemon=True)
             lecteur.start()
             lire(calcul.stderr)
             codes = (calcul.wait(), encodage.wait())
@@ -540,6 +729,12 @@ class Conversion:
                 return False
             if any(codes):
                 raise RuntimeError("\n".join(dernieres) or f"Échec (codes {codes})")
+            if av2:
+                os.replace(partiel, self.destination)
+                if self.job["info"]["audio"]:
+                    extraire_son(extrait if extrait_utile else self.job["info"]["chemin"],
+                                 self.destination.with_suffix(".mka"), noter)
+                return True
             if mkv:
                 try:
                     os.replace(partiel, self.destination)
@@ -565,8 +760,9 @@ class Conversion:
 
     def garder(self, partiel, noter, extrait):
         """Après une annulation : indexe ce qui a été calculé et le garde sous un autre nom."""
-        duree = fin_video(partiel) if partiel.exists() else 0
-        if duree <= 0:
+        av2 = self.job["encodeur"] == "av2"  # .ivf brut : rien à indexer
+        duree = 0 if av2 else fin_video(partiel) if partiel.exists() else 0
+        if duree <= 0 and not (av2 and partiel.exists() and partiel.stat().st_size > 32):
             noter("Rien à conserver : aucune image n'avait encore été enregistrée.")
             return
         cible = self.destination.with_name(self.destination.stem + "_incomplet" + self.destination.suffix)
@@ -575,6 +771,11 @@ class Conversion:
             cible = self.destination.with_name(
                 f"{self.destination.stem}_incomplet_{n}{self.destination.suffix}")
             n += 1
+        if av2:
+            os.replace(partiel, cible)
+            self.conserve = cible
+            noter(f"Vidéo AV2 partielle conservée (sans son) : {cible}")
+            return
         try:
             info = self.job["info"]
             son = extrait if self.job["premiere"] is not None else info["chemin"]
