@@ -1,10 +1,11 @@
 """Crée le venv dans ce dossier et télécharge ffmpeg, le filtre RIFE et ses modèles."""
-import hashlib, json, re, shutil, subprocess, sys, traceback, urllib.request, venv, zipfile
+import hashlib, json, platform, re, shutil, subprocess, sys, traceback, urllib.request, venv, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / "venv"
-PY = VENV / "Scripts" / "python.exe"
+MAC = sys.platform == "darwin"  # version macOS : expérimentale
+PY = VENV / "bin" / "python" if MAC else VENV / "Scripts" / "python.exe"
 DL = ROOT / "telechargements"
 API = "https://api.github.com/repos/"
 RIFE_DEPOT = "styler00dollar/VapourSynth-RIFE-ncnn-Vulkan"
@@ -59,7 +60,16 @@ def main():
 
     print("=== 2/4 ffmpeg", flush=True)
     bin_ = ROOT / "bin"
-    if not (bin_ / "ffmpeg.exe").exists() or not (bin_ / "ffprobe.exe").exists():
+    if MAC:  # FFmpeg installé par Homebrew, relié dans bin/
+        bin_.mkdir(exist_ok=True)
+        for nom in ("ffmpeg", "ffprobe"):
+            trouve = shutil.which(nom) or next((str(Path(d) / nom) for d in ("/opt/homebrew/bin", "/usr/local/bin")
+                                                if (Path(d) / nom).exists()), None)
+            if not trouve:
+                sys.exit("FFmpeg introuvable : dans le Terminal, tapez  brew install ffmpeg  puis relancez.")
+            (bin_ / nom).unlink(missing_ok=True)
+            (bin_ / nom).symlink_to(trouve)
+    elif not (bin_ / "ffmpeg.exe").exists() or not (bin_ / "ffprobe.exe").exists():
         fichiers = lire_json(API + "BtbN/FFmpeg-Builds/releases/tags/latest")["assets"]
         # Version stable la plus ancienne proposée : moins exigeante pour le pilote NVIDIA
         choix = sorted((a for a in fichiers if re.match(r"ffmpeg-n[\d.]+-latest-win64-gpl-[\d.]+\.zip$", a["name"])),
@@ -75,8 +85,12 @@ def main():
                     (bin_ / Path(n).name).write_bytes(z.read(n))
 
     print("=== 3/4 filtre RIFE et modèles", flush=True)
+    if MAC:
+        filtre = f"librife_macos_{'arm64' if platform.machine() == 'arm64' else 'x86-64'}.dylib"
+    else:
+        filtre = "librife_windows_x86-64.dll"
     for a in lire_json(API + RIFE_DEPOT + "/releases/tags/r9_mod_v33")["assets"]:
-        if re.fullmatch(r"librife_windows_x86-64\.dll", a["name"]):
+        if a["name"] == filtre:
             telecharger(a["browser_download_url"], ROOT / "rife" / a["name"], a.get("digest"))
     for modele in ("rife-v4.6", "rife-v4.26"):
         for f in lire_json(f"{API}{RIFE_DEPOT}/contents/models/{modele}_ensembleFalse"):
@@ -90,7 +104,7 @@ import moteur, vapoursynth as vs
 core = vs.core
 gpu = moteur.carte_nvidia()
 assert gpu is not None, "carte NVIDIA introuvable"
-print("Carte NVIDIA n.", gpu)
+print("Carte graphique n.", gpu)
 core.bs  # lecteur video
 noir = core.std.BlankClip(format=vs.RGBS, width=640, height=360, length=4)
 for modele in moteur.MODELES.values():
@@ -103,11 +117,12 @@ for modele in moteur.MODELES.values():
     noter(r.stdout + r.stderr + f"code de sortie verification : {r.returncode}")
     if r.returncode:
         sys.exit("La verification a echoue : voir installation.log")
-    r = subprocess.run([str(bin_ / "ffmpeg.exe"), "-v", "error", "-f", "lavfi", "-i",
-                        "color=s=640x360:d=0.2", "-c:v", "hevc_nvenc", "-pix_fmt", "p010le", "-f", "null", "-"])
-    print("Encodage NVIDIA OK" if r.returncode == 0 else
-          "Encodage NVIDIA indisponible (pilote a mettre a jour ?) : choisissez x265.")
-    print("\nTermine. Lancez lancer.bat")
+    ext, encodeur = ("", "hevc_videotoolbox") if MAC else (".exe", "hevc_nvenc")
+    r = subprocess.run([str(bin_ / ("ffmpeg" + ext)), "-v", "error", "-f", "lavfi", "-i",
+                        "color=s=640x360:d=0.2", "-c:v", encodeur, "-pix_fmt", "p010le", "-f", "null", "-"])
+    print("Encodage materiel OK" if r.returncode == 0 else
+          "Encodage materiel indisponible (pilote a mettre a jour ?) : choisissez x265.")
+    print("\nTermine. " + ("Lancez : sh lancer_mac.command" if MAC else "Lancez lancer.bat"))
 
 
 if __name__ == "__main__":

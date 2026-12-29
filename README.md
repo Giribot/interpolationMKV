@@ -1,7 +1,7 @@
 # Interpolation vidéo
 
-Logiciel Windows qui crée des images intermédiaires dans un fichier vidéo (par exemple 24 → 48 images/s)
-avec le modèle d'IA **RIFE**, sur la carte graphique, **sans changer la résolution**. L'audio est recopié tel quel.
+Logiciel Windows (version Mac expérimentale) qui crée des images intermédiaires dans un fichier vidéo (par exemple 24 → 48 images/s)
+avec le modèle d'IA **RIFE**, sur la carte graphique, **sans changer la résolution**. Les pistes audio d'origine sont recopiées telles quelles.
 
 Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur en temps réel.
 
@@ -15,6 +15,7 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 - Détection des changements de plan, pour ne pas mélanger deux scènes
 - Sortie HEVC 10 bits (NVIDIA NVENC ou x265), `.mkv` par défaut ou `.mp4`, balises de couleur HDR conservées
 - Toutes les pistes audio recopiées sans réencodage ; sous-titres gardés en `.mkv`
+- Piste **AAC** ajoutée en premier si le son d'origine (Opus, DTS, TrueHD…) n'est pas lu par le lecteur Windows
 - Les images d'origine ne passent pas par la conversion en RVB
 - Fichier `.partiel` lisible dans VLC pendant la conversion
 - **Annuler** garde la partie calculée dans un fichier `_incomplet` indexé
@@ -23,19 +24,87 @@ Le traitement est **différé** (fichier → fichier) : ce n'est pas un lecteur 
 
 ## Configuration
 
-- Windows 10 ou 11, 64 bits
-- [Python](https://www.python.org/downloads/) 3.12 ou plus récent
-- Carte NVIDIA compatible Vulkan (et NVENC HEVC pour l'encodage rapide), pilote à jour
-- Connexion Internet à l'installation, et de la place pour les vidéos produites
+| | Windows | macOS (expérimental, **jamais testé sur un Mac**) |
+|---|---|---|
+| Système | Windows 10 ou 11, 64 bits | macOS 15 (Sequoia) ou plus récent |
+| Carte graphique | NVIDIA | puce Apple (M1 et suivantes) conseillée |
+| Python | 3.13 conseillé (3.12 minimum) | 3.13 conseillé |
+| FFmpeg | téléchargé automatiquement | à installer avec Homebrew |
 
-Testé sur **un seul PC** : portable avec RTX 3050 Ti (4 Go), Python 3.13.
+Il faut aussi une connexion Internet et de la place pour les vidéos produites.
+Testé sur **un seul PC** : portable Windows avec RTX 3050 Ti (4 Go), Python 3.13.
 
-## Installation
+## Installation pas à pas sur Windows
 
-1. Téléchargez le dépôt (**Code → Download ZIP**) et décompressez-le dans un dossier où vous pouvez écrire.
-2. Double-cliquez sur `installer.bat`. Il crée l'environnement `venv` dans ce dossier, puis télécharge
-   FFmpeg, le filtre RIFE et les modèles 4.6 et 4.26.
-3. Lancez `lancer.bat`.
+### 1. Mettre à jour le pilote NVIDIA
+Ouvrez l'application **NVIDIA App** (ou allez sur <https://www.nvidia.com/fr-fr/drivers/>) et installez le dernier pilote.
+
+### 2. Installer Python
+1. Téléchargez l'installateur **Python 3.13 (64 bits)** :
+   <https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe>
+2. Ouvrez le fichier téléchargé.
+3. En bas de la première fenêtre, **cochez « Add python.exe to PATH »**.
+4. Cliquez sur **Install Now**, attendez, puis **Close**.
+
+### 3. Télécharger le programme
+1. En haut de cette page GitHub, cliquez sur le bouton vert **Code**, puis **Download ZIP**.
+2. Dans le dossier Téléchargements, clic droit sur le fichier ZIP → **Extraire tout…**
+3. Choisissez un emplacement simple, par exemple `D:\` ou `C:\Outils`. Évitez « Program Files ».
+
+### 4. Installer
+1. Ouvrez le dossier extrait et double-cliquez sur **`installer.bat`**.
+2. Si Windows affiche « Windows a protégé votre ordinateur » : **Informations complémentaires** → **Exécuter quand même**.
+3. Une fenêtre noire travaille plusieurs minutes. Attendez le message **« Termine. Lancez lancer.bat »**.
+
+### 5. Lancer
+Double-cliquez sur **`lancer.bat`**. Pour le retrouver facilement : clic droit → Envoyer vers → Bureau (créer un raccourci).
+
+## Installation pas à pas sur Mac (expérimentale)
+
+> Cette version a été préparée sans Mac à disposition : elle **n'a jamais été essayée**.
+> Si une étape échoue, ouvrez un ticket (*Issues*) avec le message affiché.
+
+### 1. Ouvrir le Terminal
+Appuyez sur `Cmd` + `Espace`, tapez **Terminal**, validez. Les commandes ci-dessous se copient dans cette fenêtre,
+une par une, suivies de la touche `Entrée`.
+
+### 2. Installer Python
+Sur <https://www.python.org/downloads/macos/>, prenez la version **3.13**, fichier « macOS 64-bit universal2 installer ».
+Ouvrez le fichier `.pkg` et cliquez sur *Continuer* jusqu'à la fin.
+
+### 3. Installer Homebrew puis FFmpeg
+Homebrew est un installateur d'outils pour Mac (<https://brew.sh/fr/>).
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Le mot de passe de votre Mac est demandé (rien ne s'affiche pendant que vous le tapez, c'est normal).
+À la fin, **recopiez les commandes affichées sous « Next steps »**, puis :
+
+```sh
+brew install ffmpeg
+```
+
+### 4. Télécharger le programme
+Bouton vert **Code** → **Download ZIP**, puis double-clic sur le fichier pour le décompresser.
+
+### 5. Installer
+Tapez `cd ` (avec une espace après), faites glisser le dossier décompressé sur la fenêtre du Terminal, validez, puis :
+
+```sh
+sh installer_mac.command
+```
+
+### 6. Lancer
+Dans le même dossier :
+
+```sh
+sh lancer_mac.command
+```
+
+Différences avec Windows : encodage par la puce Apple (VideoToolbox) au lieu de NVIDIA, pas de moteur TensorRT,
+`compatible.bat` non disponible (utilisez `venv/bin/python compatible.py fichier.mkv`).
 
 ## Utilisation
 
@@ -86,7 +155,10 @@ Il n'a pas été testé sur une carte disposant de plus de mémoire.
 
 - Installation : `installation.log` (ou `installation_trt.log`).
 - Conversion : `log.txt`. **Il contient les chemins de vos fichiers** : relisez-le avant de le partager.
-- « Encodage NVIDIA indisponible » : mettez le pilote à jour ou choisissez x265.
+- « Encodage materiel indisponible » : mettez le pilote à jour ou choisissez x265.
+- « Python 3.12 ou plus recent introuvable » : réinstallez Python (étape 2).
+- **Pas de son** dans le lecteur multimédia de Windows : glissez le film sur `compatible.bat`, qui crée une copie
+  `_windows.mkv` avec une piste AAC (prévoir la place d'un second film).
 
 ## Contenu
 
@@ -95,6 +167,8 @@ Il n'a pas été testé sur une carte disposant de plus de mémoire.
 | `app.py` | interface (PySide6) |
 | `moteur.py` | analyse, calcul (VapourSynth + RIFE), encodage (FFmpeg) |
 | `installer.*`, `lancer.bat` | installation et lancement |
+| `*_mac.command` | installation et lancement sur Mac |
+| `compatible.*` | ajoute une piste AAC à un film déjà converti et mesure les bords noirs |
 | `installer_tensorrt.*`, `bench_trt.py` | second moteur facultatif |
 | `bench.*` | mesure de vitesse |
 

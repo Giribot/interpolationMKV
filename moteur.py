@@ -1,5 +1,5 @@
 """Analyse, interpolation (VapourSynth + RIFE) et encodage (ffmpeg)."""
-import bisect, json, math, os, re, subprocess, sys, threading, time
+import bisect, json, math, os, platform, re, subprocess, sys, threading, time
 from fractions import Fraction
 from pathlib import Path
 
@@ -7,7 +7,11 @@ ROOT = Path(__file__).resolve().parent
 EXE = ".exe" if os.name == "nt" else ""
 FFMPEG = ROOT / "bin" / ("ffmpeg" + EXE)
 FFPROBE = ROOT / "bin" / ("ffprobe" + EXE)
-DLL = ROOT / "rife" / "librife_windows_x86-64.dll"
+MAC = sys.platform == "darwin"  # version macOS : expérimentale
+if MAC:
+    DLL = ROOT / "rife" / f"librife_macos_{'arm64' if platform.machine() == 'arm64' else 'x86-64'}.dylib"
+else:
+    DLL = ROOT / "rife" / "librife_windows_x86-64.dll"
 MODELES = {"Rapide (RIFE 4.6)": "rife-v4.6", "Qualité (RIFE 4.26)": "rife-v4.26"}
 JOURNAL = ROOT / "log.txt"
 APERCU = ROOT / "apercu.jpg"  # vignette de la dernière image créée
@@ -83,6 +87,7 @@ def analyser(chemin):
         "dovi": dovi, "donnees_hdr": donnees,
         "st_texte_mp4": any(s.get("codec_name") == "mov_text" for s in data["streams"]),
         "audio": sum(s["codec_type"] == "audio" for s in data["streams"]),
+        "codec_son": next((s.get("codec_name", "") for s in data["streams"] if s["codec_type"] == "audio"), ""),
     }
 
 
@@ -121,6 +126,21 @@ MARGE = 15  # secondes lues avant le segment, pour tomber sur une image clé
 def codec_st(info):
     """Les sous-titres texte des .mp4 doivent être convertis pour entrer dans un .mkv."""
     return "srt" if info.get("st_texte_mp4") else "copy"
+
+
+# Formats que le lecteur multimédia de Windows lit sans module supplémentaire
+SONS_LUS_PARTOUT = {"aac", "mp3", "flac", "pcm_s16le", "pcm_s24le"}
+
+
+def son_compatible(job):
+    """Options qui ajoutent en tête une piste AAC quand le son d'origine n'est pas lu partout
+    (Opus, DTS, TrueHD…). Les pistes d'origine restent copiées telles quelles, à la suite."""
+    info = job["info"]
+    if not job.get("compatible") or not info["audio"] or info.get("codec_son") in SONS_LUS_PARTOUT:
+        return [], []
+    return (["-map", "{}:a:0"],
+            ["-c:a:0", "aac", "-b:a:0", "384k", "-metadata:s:a:0", "title=Compatible (AAC)",
+             "-disposition:a", "0", "-disposition:a:0", "default"])
 
 
 def depart_segment(info, premiere):
@@ -191,14 +211,25 @@ def commande_ffmpeg(job, sortie, extrait=None):
     if not segment and abs(info["decalage"]) > 0.001:
         cmd += ["-itsoffset", f"{info['decalage']:.6f}"]
     cmd += ["-f", "yuv4mpegpipe", "-i", "pipe:0"]
-    cmd += ["-i", str(extrait) if segment and extrait else info["chemin"], "-map", "0:v:0"]
-    if not segment or extrait:
-        cmd += ["-map", "1:a?"]
+    origine = str(extrait) if segment and extrait else info["chemin"]
+    cmd += ["-i", origine]
     if mkv and (not segment or extrait):
-        cmd += ["-map", "1:s?", "-map", "1:t?"]
+        # Sous-titres lus à part : très espacés, ils feraient avancer la lecture du son
+        # loin devant l'image et le fichier serait illisible au début dans VLC.
+        cmd += ["-i", origine]
+    cmd += ["-map", "0:v:0"]
+    piste, reglages = son_compatible(job) if not segment or extrait else ([], [])
+    if not segment or extrait:
+        cmd += [p.format(1) for p in piste] + ["-map", "1:a?"]
+    if mkv and (not segment or extrait):
+        cmd += ["-map", "2:s?", "-map", "2:t?"]
     cmd += ["-map_metadata", "1", "-map_chapters", "-1" if segment else "1",
-            "-fps_mode", "passthrough", "-c:a", "copy", "-c:s", codec_st(info), "-max_muxing_queue_size", "9999"]
-    if job["encodeur"] == "nvenc":
+            "-fps_mode", "passthrough", "-c:a", "copy", *reglages, "-c:s", codec_st(info),
+            "-max_muxing_queue_size", "9999"]
+    if job["encodeur"] == "nvenc" and MAC:  # encodeur matériel d'Apple
+        qualite = ["-q:v", "65"] if platform.machine() == "arm64" else ["-b:v", "12M"]  # Mac Intel : débit fixe
+        cmd += ["-c:v", "hevc_videotoolbox", *qualite, "-profile:v", "main10", "-pix_fmt", "p010le"]
+    elif job["encodeur"] == "nvenc":
         cmd += ["-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "16",
                 "-b:v", "0", "-spatial-aq", "1", "-profile:v", "main10", "-pix_fmt", "p010le"]
     else:
@@ -350,7 +381,9 @@ def travail(job):
 
 
 def carte_nvidia():
-    """Numéro Vulkan de la carte NVIDIA (la n° 0 est souvent la puce Intel)."""
+    """Numéro Vulkan de la carte NVIDIA (la n° 0 est souvent la puce Intel). Sur Mac : la carte n° 0."""
+    if MAC:
+        return 0
     code = ("import sys, vapoursynth as vs; c=vs.core; c.std.LoadPlugin(sys.argv[1]);"
             "b=c.std.BlankClip(format=vs.RGBS,width=64,height=64,length=2);"
             "c.rife.RIFE(b,model_path=sys.argv[2],list_gpu=True).get_frame(0)")
@@ -381,23 +414,25 @@ def fin_video(chemin):
     return fin
 
 
-def finaliser(partiel, destination, noter, duree=None, son=None, info=None):
+def finaliser(partiel, destination, noter, duree=None, son=None, info=None, job=None):
     """Recopie sans réencodage pour écrire un index complet. son : fichier où reprendre l'audio et
     les sous-titres (ceux d'un fichier interrompu s'arrêtent avant l'image), coupés à duree."""
     temporaire = destination.with_name(destination.stem + ".index" + destination.suffix)
     cmd = [str(FFMPEG), "-y", "-hide_banner", "-loglevel", "error", "-i", str(partiel)]
     a = "0"
     if son:
-        cmd += ["-i", str(son)]
+        cmd += ["-i", str(son), "-i", str(son)]  # 1 : son ; 2 : sous-titres (voir commande_ffmpeg)
         a = "1"
+    st = "2" if son else "0"
     if duree:
         cmd += ["-t", f"{duree:.6f}"]
-    cmd += ["-map", "0:v", "-map", f"{a}:a?"]
+    piste, reglages = son_compatible(job) if son and job else ([], [])
+    cmd += ["-map", "0:v", *[p.format(a) for p in piste], "-map", f"{a}:a?"]
     if not son or destination.suffix.lower() == ".mkv":
-        cmd += ["-map", f"{a}:s?", "-map", f"{a}:t?"]
+        cmd += ["-map", f"{st}:s?", "-map", f"{st}:t?"]
     cmd += ["-c", "copy", "-map_metadata", a, "-map_chapters", "-1" if son else "0"]
     if son:
-        cmd += ["-c:s", codec_st(info)]
+        cmd += [*reglages, "-c:s", codec_st(info)]
     if destination.suffix.lower() == ".mp4":
         cmd += ["-tag:v", "hvc1", "-movflags", "+faststart", "-strict", "experimental"]
     cmd.append(str(temporaire))
@@ -543,7 +578,7 @@ class Conversion:
         try:
             info = self.job["info"]
             son = extrait if self.job["premiere"] is not None else info["chemin"]
-            finaliser(partiel, cible, noter, duree, son if info["audio"] else None, info)
+            finaliser(partiel, cible, noter, duree, son if info["audio"] else None, info, self.job)
         except (RuntimeError, OSError) as e:
             noter(f"Index impossible ({e}). Le fichier brut est conservé.")
             os.replace(partiel, cible)

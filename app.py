@@ -77,12 +77,12 @@ class Tache(QThread):
     def run(self):
         try:
             if self.conversion.job["gpu"] is None:
-                self.noter("Recherche de la carte NVIDIA…")
+                self.noter("Recherche de la carte graphique…")
                 gpu = moteur.carte_nvidia()
                 if gpu is None:
                     raise RuntimeError("Carte NVIDIA introuvable.")
                 self.conversion.job["gpu"] = gpu
-                self.noter(f"Carte NVIDIA : n° {gpu}")
+                self.noter(f"Carte graphique : n° {gpu}")
             if not self.conversion.annule:
                 ok = self.conversion.executer(self.progres.emit, self.noter)
             else:
@@ -165,7 +165,7 @@ class Fenetre(QWidget):
         self.modele.addItems(moteur.MODELES)
         self.modele.setCurrentIndex(1)
         self.encodeur = QComboBox()
-        self.encodeur.addItem("NVIDIA HEVC (rapide)", "nvenc")
+        self.encodeur.addItem("Apple HEVC (rapide)" if moteur.MAC else "NVIDIA HEVC (rapide)", "nvenc")
         self.encodeur.addItem("x265 (très lent, garde les infos HDR10)", "x265")
         for liste in (self.modele, self.encodeur):
             liste.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -173,6 +173,11 @@ class Fenetre(QWidget):
         ligne.addWidget(self.modele)
         ligne.addWidget(self.encodeur, 1)
         c.addLayout(ligne)
+        self.compatible = QCheckBox("Ajouter une piste son AAC (lecteur Windows)")
+        self.compatible.setChecked(True)
+        self.compatible.setToolTip("Si le son d'origine n'est pas lu partout (Opus, DTS, TrueHD…), ajoute une "
+                                   "piste AAC placée en premier. Les pistes d'origine restent intactes.")
+        c.addWidget(self.compatible)
         self.explication = QLabel("", objectName="discret")
         self.explication.setWordWrap(True)
         c.addWidget(self.explication)
@@ -348,6 +353,8 @@ et lecteurs vidéo.</li>
         moteur.consigner("Ouverture de log.txt")
         if hasattr(os, "startfile"):
             os.startfile(moteur.JOURNAL)
+        elif moteur.MAC:
+            subprocess.run(["open", str(moteur.JOURNAL)])
 
     def carte(self, page, titre):
         cadre = QFrame(objectName="carte")
@@ -483,7 +490,8 @@ et lecteurs vidéo.</li>
                                 "Lancez installer_tensorrt.bat ou choisissez Vulkan.")
             return
         job = {"moteur": choix, "info": self.info, "premiere": a, "derniere": b, "fps_cible": str(cible), "gpu": 0 if choix == "tensorrt" else None,
-               "modele": moteur.MODELES[self.modele.currentText()], "encodeur": self.encodeur.currentData()}
+               "modele": moteur.MODELES[self.modele.currentText()], "encodeur": self.encodeur.currentData(),
+               "compatible": self.compatible.isChecked()}
         self.tache = Tache(moteur.Conversion(job, dest))
         self.tache.progres.connect(self.avancer)
         self.tache.fini.connect(self.terminer)
